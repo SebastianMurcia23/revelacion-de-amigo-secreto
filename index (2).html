@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ahorcado del amigo secreto</title>
+<style>
+  body{margin:0;background:#10201c;color:#e8f2ee;font:1.05rem/1.5 system-ui,sans-serif;text-align:center}
+  main{max-width:34rem;margin:0 auto;padding:1.5rem 1rem}
+  input,select,textarea,button{font:inherit;padding:.6rem .8rem;border-radius:8px;border:1px solid #3a5c51}
+  input,select,textarea{width:100%;box-sizing:border-box;margin:.3rem 0;background:#fff;color:#000}
+  button{background:#f06a9b;color:#1b0a11;cursor:pointer;margin:.2rem}
+  button:disabled{opacity:.35}
+  li{list-style:none;margin:.4rem 0}
+  ul{padding:0}
+  #palabra{font:700 1.8rem/1.8 monospace;letter-spacing:.2em;overflow-wrap:anywhere;white-space:pre-wrap}
+  #teclado button{min-width:2.6rem}
+  svg{width:9rem;fill:none;stroke:#e8f2ee;stroke-width:4}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const app = document.getElementById("app");
+const $ = id => document.getElementById(id);
+const codificar = datos => btoa(encodeURIComponent(JSON.stringify(datos)));
+const decodificar = texto => JSON.parse(decodeURIComponent(atob(texto)));
+
+// Partida del organizador
+let partida = { id: Date.now(), respuestas: {}, revelados: [] };
+try { partida = JSON.parse(localStorage.getItem("partida2")) || partida; } catch (e) {}
+const guardar = () => { try { localStorage.setItem("partida2", JSON.stringify(partida)); } catch (e) {} };
+
+function elemento(tipo, texto, alHacerClic) {
+  const el = document.createElement(tipo);
+  el.textContent = texto;
+  if (alHacerClic) el.onclick = alHacerClic;
+  return el;
+}
+const whatsapp = texto => window.open("https://wa.me/?text=" + encodeURIComponent(texto));
+
+// ---------- Registro de cada participante ----------
+const formulario = `<input id="yo" placeholder="Tu nombre" maxlength="30">
+  <input id="amigo" placeholder="Nombre de quien sacaste" maxlength="30">
+  <input id="cancion" placeholder="Una canción que te identifique a TI" maxlength="60">`;
+
+function leerDatos() {
+  const d = { yo: $("yo").value.trim(), amigo: $("amigo").value.trim(), cancion: $("cancion").value.trim() };
+  if (!d.yo || !d.amigo || !d.cancion || limpiar(d.yo) === limpiar(d.amigo)) {
+    $("aviso").textContent = "Completa los tres campos. No puedes haberte sacado a ti mismo.";
+    return null;
+  }
+  return d;
+}
+// La clave evita duplicados por mayúsculas o tildes
+const registrar = d => { partida.respuestas[limpiar(d.yo)] = d; partida.revelados = []; guardar(); };
+
+// Quien abre el link desde su celular
+function participante(datos) {
+  app.innerHTML = `<h1>Amigo secreto</h1>${formulario}
+    <button id="enviar">Enviar al organizador</button><p id="aviso"></p>`;
+  $("enviar").onclick = () => {
+    const d = leerDatos();
+    if (!d) return;
+    const codigo = "AS:" + codificar({ id: datos.id, ...d }) + ";";
+    whatsapp("Mi respuesta del amigo secreto " + codigo);
+    $("aviso").textContent = "Envía ese mensaje al organizador. Si WhatsApp no abrió, copia este código: " + codigo;
+  };
+}
+
+// ---------- Pantalla principal ----------
+function organizador() {
+  app.innerHTML = `<h1>Amigo secreto</h1>${formulario}
+    <button id="agregar">Registrarme</button><p id="aviso"></p><ul id="lista"></ul>
+    <button id="link">Enviar link para registrarse</button>
+    <textarea id="pegado" rows="3" placeholder="Pega aquí las respuestas que lleguen por WhatsApp"></textarea>
+    <button id="cargar">Cargar respuestas</button><hr>
+    <button id="empezar">Empezar juego</button> <button id="borrar">Nueva partida</button>`;
+
+  for (const [clave, r] of Object.entries(partida.respuestas)) {
+    const li = elemento("li", "✅ " + r.yo + " ");
+    li.append(elemento("button", "Quitar", () => {
+      delete partida.respuestas[clave];
+      partida.revelados = [];
+      guardar(); organizador();
+    }));
+    $("lista").append(li);
+  }
+
+  $("agregar").onclick = () => {
+    const d = leerDatos();
+    if (d) { registrar(d); organizador(); }
+  };
+  $("link").onclick = () => whatsapp("Regístrate en el amigo secreto: " +
+    location.href.split("#")[0] + "#" + codificar({ id: partida.id }));
+  $("cargar").onclick = () => {
+    for (const [, codigo] of $("pegado").value.matchAll(/AS:([A-Za-z0-9+\/=]+);/g)) {
+      try {
+        const { id, ...d } = decodificar(codigo);
+        if (id === partida.id) registrar(d);
+      } catch (e) {}
+    }
+    organizador();
+  };
+  $("empezar").onclick = () => {
+    const lista = Object.values(partida.respuestas);
+    const sacados = lista.map(r => limpiar(r.amigo));
+    const faltan = lista.filter(r => !partida.respuestas[limpiar(r.amigo)]).map(r => r.amigo);
+    const repetidos = sacados.filter((n, i) => sacados.indexOf(n) !== i);
+    if (lista.length < 3) $("aviso").textContent = "Se necesitan mínimo 3 participantes.";
+    else if (faltan.length) $("aviso").textContent = "Falta registrarse (o está mal escrito): " + faltan.join(", ");
+    else if (repetidos.length) $("aviso").textContent = "Dos personas dicen haber sacado a: " + repetidos.join(", ");
+    else ronda();
+  };
+  $("borrar").onclick = () => {
+    if (!confirm("¿Borrar esta partida?")) return;
+    partida = { id: Date.now(), respuestas: {}, revelados: [] };
+    guardar(); organizador();
+  };
+}
+
+// ---------- Ahorcado ----------
+// Mayúsculas y sin tildes, pero conserva la Ñ
+const limpiar = s => s.toUpperCase().normalize("NFD")
+  .replace(/(?!N\u0303)([A-Z])[\u0300-\u036f]+/g, "$1").normalize("NFC");
+
+function ronda() {
+  const pendientes = Object.keys(partida.respuestas).filter(n => !partida.revelados.includes(n));
+  if (!pendientes.length) {
+    app.innerHTML = "<h1>¡Todos revelados! 🎉</h1>";
+    app.append(elemento("button", "Volver", () => { partida.revelados = []; guardar(); organizador(); }));
+    return;
+  }
+  const clave = pendientes[Math.floor(Math.random() * pendientes.length)];
+  const elegido = partida.respuestas[clave].yo;
+  // Quien sacó al elegido: su nombre es la palabra secreta
+  const secreto = Object.values(partida.respuestas).find(r => limpiar(r.amigo) === clave);
+  const palabra = limpiar(secreto.yo);
+  const usadas = new Set();
+  let errores = 0;
+
+  app.innerHTML = `<h2></h2><p>Canción de quien te sacó:</p><h3 id="tema"></h3><p>¿Quién es?</p>
+    <svg viewBox="0 0 120 140"><path d="M10 135H90M30 135V10H80V25"/>
+      <circle class="p" cx="80" cy="38" r="13"/><path class="p" d="M80 51V90"/>
+      <path class="p" d="M80 62L62 78"/><path class="p" d="M80 62L98 78"/>
+      <path class="p" d="M80 90L65 115"/><path class="p" d="M80 90L95 115"/></svg>
+    <div id="palabra"></div><div id="teclado"></div><p id="estado"></p><div id="acciones"></div>`;
+  app.querySelector("h2").textContent = "Le toca a: " + elegido;
+  $("tema").textContent = "🎵 " + secreto.cancion;
+  const partes = app.querySelectorAll(".p");
+
+  function pintar() {
+    const gano = [...palabra].every(c => !/[A-ZÑ0-9]/.test(c) || usadas.has(c));
+    const fin = gano || errores === 6;
+    partes.forEach((p, i) => p.style.visibility = i < errores ? "visible" : "hidden");
+    $("palabra").textContent = [...palabra].map(c => !/[A-ZÑ0-9]/.test(c) || usadas.has(c) || fin ? c : "_").join("");
+    $("teclado").hidden = fin;
+    if (!fin) return;
+    $("estado").textContent = gano ? "¡Adivinaron! 🎉" : "Se acabaron los intentos.";
+    $("acciones").innerHTML = "";
+    $("acciones").append(elemento("button", "Revelar amigo secreto", () => {
+      $("estado").textContent = "🎁 A " + elegido + " lo sacó: " + secreto.yo;
+      partida.revelados.push(clave);
+      guardar();
+      $("acciones").innerHTML = "";
+      $("acciones").append(elemento("button", "Siguiente", ronda), elemento("button", "Salir", organizador));
+    }));
+  }
+
+  [..."ABCDEFGHIJKLMNÑOPQRSTUVWXYZ0123456789"].forEach(letra => {
+    const boton = elemento("button", letra, () => {
+      boton.disabled = true;
+      usadas.add(letra);
+      if (!palabra.includes(letra)) errores++;
+      pintar();
+    });
+    $("teclado").append(boton);
+  });
+  pintar();
+}
+
+window.onhashchange = () => location.reload();
+if (location.hash.length > 1) {
+  try { participante(decodificar(location.hash.slice(1))); }
+  catch (e) { app.textContent = "El enlace está incompleto. Pide que te lo envíen de nuevo."; }
+} else organizador();
+</script>
+</body>
+</html>
