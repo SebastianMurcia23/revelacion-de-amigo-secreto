@@ -21,15 +21,26 @@
 <body>
 <main id="app"></main>
 <script>
+// PEGA AQUÍ la URL de tu Firebase Realtime Database (sin / al final)
+const DB = "https://TU-PROYECTO-default-rtdb.firebaseio.com";
+
 const app = document.getElementById("app");
 const $ = id => document.getElementById(id);
-const codificar = datos => btoa(encodeURIComponent(JSON.stringify(datos)));
-const decodificar = texto => JSON.parse(decodeURIComponent(atob(texto)));
+const nuevaPartida = () => ({ id: Math.random().toString(36).slice(2) + Date.now().toString(36), nombres: [], revelados: [] });
+let partida = nuevaPartida();
+try { partida = JSON.parse(localStorage.getItem("partida3")) || partida; } catch (e) {}
+let respuestas = {};  // p0: {amigo: 2, cancion: "..."}
+let reloj;
+const guardar = () => { try { localStorage.setItem("partida3", JSON.stringify(partida)); } catch (e) {} };
 
-// Partida del organizador
-let partida = { id: Date.now(), respuestas: {}, revelados: [] };
-try { partida = JSON.parse(localStorage.getItem("partida2")) || partida; } catch (e) {}
-const guardar = () => { try { localStorage.setItem("partida2", JSON.stringify(partida)); } catch (e) {} };
+// Lee o escribe en Firebase (si datos no viene, solo lee)
+async function nube(ruta, datos) {
+  const opciones = datos === undefined ? {} : { method: "PUT", body: JSON.stringify(datos) };
+  const r = await fetch(DB + "/partidas/" + ruta + ".json", opciones);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+const sinConexion = () => $("aviso").textContent = "No se pudo conectar con la base de datos. Revisa la URL y las reglas de Firebase.";
 
 function elemento(tipo, texto, alHacerClic) {
   const el = document.createElement(tipo);
@@ -37,86 +48,84 @@ function elemento(tipo, texto, alHacerClic) {
   if (alHacerClic) el.onclick = alHacerClic;
   return el;
 }
-const whatsapp = texto => window.open("https://wa.me/?text=" + encodeURIComponent(texto));
 
-// ---------- Registro de cada participante ----------
-const formulario = `<input id="yo" placeholder="Tu nombre" maxlength="30">
-  <input id="amigo" placeholder="Nombre de quien sacaste" maxlength="30">
-  <input id="cancion" placeholder="Una canción que te identifique a TI" maxlength="60">`;
-
-function leerDatos() {
-  const d = { yo: $("yo").value.trim(), amigo: $("amigo").value.trim(), cancion: $("cancion").value.trim() };
-  if (!d.yo || !d.amigo || !d.cancion || limpiar(d.yo) === limpiar(d.amigo)) {
-    $("aviso").textContent = "Completa los tres campos. No puedes haberte sacado a ti mismo.";
-    return null;
-  }
-  return d;
-}
-// La clave evita duplicados por mayúsculas o tildes
-const registrar = d => { partida.respuestas[limpiar(d.yo)] = d; partida.revelados = []; guardar(); };
-
-// Quien abre el link desde su celular
-function participante(datos) {
-  app.innerHTML = `<h1>Amigo secreto</h1>${formulario}
-    <button id="enviar">Enviar al organizador</button><p id="aviso"></p>`;
-  $("enviar").onclick = () => {
-    const d = leerDatos();
-    if (!d) return;
-    const codigo = "AS:" + codificar({ id: datos.id, ...d }) + ";";
-    whatsapp("Mi respuesta del amigo secreto " + codigo);
-    $("aviso").textContent = "Envía ese mensaje al organizador. Si WhatsApp no abrió, copia este código: " + codigo;
+// ---------- Participante ----------
+async function participante(id, yo) {
+  app.innerHTML = `<h1>Cargando…</h1><p id="aviso"></p>`;
+  let nombres;
+  try { nombres = await nube(id + "/nombres"); } catch (e) { return sinConexion(); }
+  if (!nombres || !nombres[yo]) { $("aviso").textContent = "Este link ya no es válido. Pide uno nuevo."; return; }
+  app.innerHTML = `<h1></h1><label>¿A quién sacaste?<select id="amigo"></select></label>
+    <label>Una canción que te identifique a TI<input id="cancion" maxlength="60"></label>
+    <button id="enviar">Registrarme</button><p id="aviso"></p>`;
+  app.querySelector("h1").textContent = "Hola, " + nombres[yo];
+  $("amigo").append(new Option("Elige un nombre", ""));
+  nombres.forEach((n, i) => { if (i !== yo) $("amigo").append(new Option(n, i)); });
+  $("enviar").onclick = async () => {
+    const amigo = $("amigo").value, cancion = $("cancion").value.trim();
+    if (amigo === "" || !cancion) { $("aviso").textContent = "Completa los dos campos."; return; }
+    try {
+      await nube(id + "/respuestas/p" + yo, { amigo: Number(amigo), cancion });
+      $("aviso").textContent = "✅ Registrado. Ya puedes cerrar esta página.";
+    } catch (e) { sinConexion(); }
   };
 }
 
-// ---------- Pantalla principal ----------
+// ---------- Administrador ----------
 function organizador() {
-  app.innerHTML = `<h1>Amigo secreto</h1>${formulario}
-    <button id="agregar">Registrarme</button><p id="aviso"></p><ul id="lista"></ul>
-    <button id="link">Enviar link para registrarse</button>
-    <textarea id="pegado" rows="3" placeholder="Pega aquí las respuestas que lleguen por WhatsApp"></textarea>
-    <button id="cargar">Cargar respuestas</button><hr>
+  clearInterval(reloj);
+  app.innerHTML = `<h1>Amigo secreto</h1><input id="nombre" placeholder="Nombre del participante" maxlength="30">
+    <button id="agregar">Agregar</button><ul id="lista"></ul><p id="aviso"></p>
     <button id="empezar">Empezar juego</button> <button id="borrar">Nueva partida</button>`;
-
-  for (const [clave, r] of Object.entries(partida.respuestas)) {
-    const li = elemento("li", "✅ " + r.yo + " ");
-    li.append(elemento("button", "Quitar", () => {
-      delete partida.respuestas[clave];
-      partida.revelados = [];
-      guardar(); organizador();
-    }));
-    $("lista").append(li);
-  }
-
-  $("agregar").onclick = () => {
-    const d = leerDatos();
-    if (d) { registrar(d); organizador(); }
+  $("agregar").onclick = async () => {
+    const nombre = $("nombre").value.trim();
+    if (!nombre || partida.nombres.includes(nombre)) return;
+    partida.nombres.push(nombre);
+    guardar(); organizador(); $("nombre").focus();
   };
-  $("link").onclick = () => whatsapp("Regístrate en el amigo secreto: " +
-    location.href.split("#")[0] + "#" + codificar({ id: partida.id }));
-  $("cargar").onclick = () => {
-    for (const [, codigo] of $("pegado").value.matchAll(/AS:([A-Za-z0-9+\/=]+);/g)) {
-      try {
-        const { id, ...d } = decodificar(codigo);
-        if (id === partida.id) registrar(d);
-      } catch (e) {}
-    }
-    organizador();
-  };
+  $("nombre").onkeydown = e => { if (e.key === "Enter") $("agregar").click(); };
   $("empezar").onclick = () => {
-    const lista = Object.values(partida.respuestas);
-    const sacados = lista.map(r => limpiar(r.amigo));
-    const faltan = lista.filter(r => !partida.respuestas[limpiar(r.amigo)]).map(r => r.amigo);
-    const repetidos = sacados.filter((n, i) => sacados.indexOf(n) !== i);
-    if (lista.length < 3) $("aviso").textContent = "Se necesitan mínimo 3 participantes.";
-    else if (faltan.length) $("aviso").textContent = "Falta registrarse (o está mal escrito): " + faltan.join(", ");
-    else if (repetidos.length) $("aviso").textContent = "Dos personas dicen haber sacado a: " + repetidos.join(", ");
-    else ronda();
+    const total = partida.nombres.length;
+    const lista = partida.nombres.map((n, i) => respuestas["p" + i]);
+    if (total < 3 || lista.some(r => !r)) $("aviso").textContent = "Se necesitan mínimo 3 participantes y que todos se registren.";
+    else if (new Set(lista.map(r => r.amigo)).size < total) $("aviso").textContent = "Dos personas eligieron al mismo amigo. Pídanles revisar en su link.";
+    else { clearInterval(reloj); ronda(); }
   };
   $("borrar").onclick = () => {
     if (!confirm("¿Borrar esta partida?")) return;
-    partida = { id: Date.now(), respuestas: {}, revelados: [] };
+    partida = nuevaPartida(); respuestas = {};
     guardar(); organizador();
   };
+  pintarLista();
+  if (partida.nombres.length) {
+    nube(partida.id + "/nombres", partida.nombres).then(actualizar).catch(sinConexion);
+    reloj = setInterval(actualizar, 3000);  // revisa registros cada 3 segundos
+  }
+}
+
+async function actualizar() {
+  try { respuestas = await nube(partida.id + "/respuestas") || {}; pintarLista(); }
+  catch (e) { if ($("aviso")) sinConexion(); }
+}
+
+function pintarLista() {
+  if (!$("lista")) return;
+  $("lista").innerHTML = "";
+  partida.nombres.forEach((nombre, i) => {
+    const li = elemento("li", (respuestas["p" + i] ? "✅ " : "⏳ ") + nombre + " ");
+    const link = location.href.split("#")[0] + "#" + partida.id + "." + i;
+    const copiar = elemento("button", "Copiar link", () => prompt("Link de " + nombre, link));
+    const enviar = elemento("button", "WhatsApp", () => window.open("https://wa.me/?text=" +
+      encodeURIComponent(nombre + ", regístrate en el amigo secreto: " + link)));
+    const quitar = elemento("button", "Quitar", () => {
+      if (!confirm("Al quitar a alguien debes volver a enviar todos los links. ¿Seguir?")) return;
+      partida = { ...nuevaPartida(), nombres: partida.nombres.filter((n, j) => j !== i) };
+      respuestas = {};
+      guardar(); organizador();
+    });
+    li.append(copiar, enviar, quitar);
+    $("lista").append(li);
+  });
 }
 
 // ---------- Ahorcado ----------
@@ -125,16 +134,17 @@ const limpiar = s => s.toUpperCase().normalize("NFD")
   .replace(/(?!N\u0303)([A-Z])[\u0300-\u036f]+/g, "$1").normalize("NFC");
 
 function ronda() {
-  const pendientes = Object.keys(partida.respuestas).filter(n => !partida.revelados.includes(n));
+  const pendientes = partida.nombres.map((n, i) => i).filter(i => !partida.revelados.includes(i));
   if (!pendientes.length) {
     app.innerHTML = "<h1>¡Todos revelados! 🎉</h1>";
     app.append(elemento("button", "Volver", () => { partida.revelados = []; guardar(); organizador(); }));
     return;
   }
   const clave = pendientes[Math.floor(Math.random() * pendientes.length)];
-  const elegido = partida.respuestas[clave].yo;
+  const elegido = partida.nombres[clave];
   // Quien sacó al elegido: su nombre es la palabra secreta
-  const secreto = Object.values(partida.respuestas).find(r => limpiar(r.amigo) === clave);
+  const quien = partida.nombres.findIndex((n, i) => respuestas["p" + i].amigo === clave);
+  const secreto = { yo: partida.nombres[quien], cancion: respuestas["p" + quien].cancion };
   const palabra = limpiar(secreto.yo);
   const usadas = new Set();
   let errores = 0;
@@ -180,9 +190,9 @@ function ronda() {
 }
 
 window.onhashchange = () => location.reload();
-if (location.hash.length > 1) {
-  try { participante(decodificar(location.hash.slice(1))); }
-  catch (e) { app.textContent = "El enlace está incompleto. Pide que te lo envíen de nuevo."; }
+if (location.hash) {
+  const [id, i] = location.hash.slice(1).split(".");
+  participante(id, Number(i));
 } else organizador();
 </script>
 </body>
